@@ -23,7 +23,7 @@
     <LaraueCoreDataAccessVersion>[11.0.0, 12)</LaraueCoreDataAccessVersion>
     <LaraueCoreDateTimeVersion>[11.0.0, 12)</LaraueCoreDateTimeVersion>
     <MicrosoftEntityFrameworkCoreVersion>[11.0.0, 12)</MicrosoftEntityFrameworkCoreVersion>
-    <TelegramBotVersion>[22.10.2.1, 23)</TelegramBotVersion>
+    <TelegramBotVersion>[22.10.5.2, 23)</TelegramBotVersion>
     <OpenTelemetryExtensionsHostingVersion>[1.18.0, 2)</OpenTelemetryExtensionsHostingVersion>
   </PropertyGroup>
 
