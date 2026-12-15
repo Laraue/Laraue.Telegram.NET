@@ -8,7 +8,7 @@
     <RepositoryType>git</RepositoryType>
     <!-- Designate all projects as non-package projects by default -->
     <IsPackable>false</IsPackable>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
@@ -18,16 +18,16 @@
   </PropertyGroup>
   
   <PropertyGroup>
-    <LaraueCoreExceptionsVersion>[10.4.0, 11)</LaraueCoreExceptionsVersion>
-    <LaraueCoreThreadingVersion>[10.1.0, 11)</LaraueCoreThreadingVersion>
-    <LaraueCoreDataAccessVersion>[10.8.0, 11)</LaraueCoreDataAccessVersion>
-    <LaraueCoreDateTimeVersion>[10.0.0, 11)</LaraueCoreDateTimeVersion>
-    <MicrosoftEntityFrameworkCoreVersion>[10.0.11, 11)</MicrosoftEntityFrameworkCoreVersion>
-    <TelegramBotVersion>[22.10.2.1, 23)</TelegramBotVersion>
+    <LaraueCoreExceptionsVersion>[11.0.0, 12)</LaraueCoreExceptionsVersion>
+    <LaraueCoreThreadingVersion>[11.0.0, 12)</LaraueCoreThreadingVersion>
+    <LaraueCoreDataAccessVersion>[11.0.0, 12)</LaraueCoreDataAccessVersion>
+    <LaraueCoreDateTimeVersion>[11.0.0, 12)</LaraueCoreDateTimeVersion>
+    <MicrosoftEntityFrameworkCoreVersion>[11.0.0, 12)</MicrosoftEntityFrameworkCoreVersion>
+    <TelegramBotVersion>[22.10.5.2, 23)</TelegramBotVersion>
     <OpenTelemetryExtensionsHostingVersion>[1.18.0, 2)</OpenTelemetryExtensionsHostingVersion>
   </PropertyGroup>
 
   <PropertyGroup>
-    <MicrosoftTestHostVersion>[10.0.0, 11)</MicrosoftTestHostVersion>
+    <MicrosoftTestHostVersion>[11.0.0, 12)</MicrosoftTestHostVersion>
   </PropertyGroup>
 </Project>
