@@ -151,7 +151,7 @@ processed by one of them at a time. This needs:
 - the [PostgreSQL queue](#postgresql-queue) over a database all instances share;
 - webhook mode: Telegram allows only one `getUpdates` request at a time, and in long polling mode every instance
   would make its own;
-- an `ITelegramUserQueryService.CreateAsync` that is safe to call concurrently (see below);
+- a unique constraint that stops `ITelegramUserQueryService.CreateAsync` from creating a user twice (see below);
 - interceptor state in shared storage, such as `Laraue.Telegram.NET.Interceptors.EFCore`;
 - no state your handlers keep in the memory of one instance, since the next update of a chat can go to
   another one.
@@ -180,8 +180,9 @@ until the handler finishes, so:
 - `idle_in_transaction_session_timeout`, if set, has to be longer than the slowest handler;
 - retrying execution strategies (`EnableRetryOnFailure`) are not supported.
 
-With authentication, `ITelegramUserQueryService.CreateAsync` has to be safe to call concurrently for one
-Telegram id and return the existing user: a user writing in two chats at once can be registered by both.
+With authentication, a user writing in two chats at once can be registered by both, so
+`ITelegramUserQueryService.CreateAsync` must not create a second user for one Telegram id. A unique index is
+enough: when the call fails and the user can be found, the library uses that user.
 
 ### Metrics and tracing
 
@@ -248,7 +249,16 @@ public class TelegramUserQueryService(MyDbContext context) : ITelegramUserQueryS
         // Store whatever you need from the telegram profile (username, names, language code).
         var user = new User { TelegramId = telegramData.Id, UserName = telegramData.Username };
         context.Users.Add(user);
-        await context.SaveChangesAsync(ct);
+        
+        try
+        {
+            await context.SaveChangesAsync(ct); // TelegramId has a unique index
+        }
+        finally
+        {
+            // After a failure the user must not stay tracked, or a later save would insert it again.
+            context.Entry(user).State = EntityState.Detached;
+        }
 
         return user.Id;
     }

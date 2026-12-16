@@ -20,8 +20,21 @@ public class UserService<TKey> : IUserService<TKey>
         if (existingUser is not null)
             return new LoginResponse<TKey>(existingUser.Id);
         
-        var userId = await _telegramUserQueryService.CreateAsync(telegramData, cancellationToken);
-        return new LoginResponse<TKey>(userId) { IsCreated = true };
+        try
+        {
+            var userId = await _telegramUserQueryService.CreateAsync(telegramData, cancellationToken);
+            return new LoginResponse<TKey>(userId) { IsCreated = true };
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            // A user writing in two chats at once, or to two application instances, is registered by both,
+            // and one of the calls fails on the user the other one has created.
+            var createdUser = await _telegramUserQueryService.FindUserIdAsync(telegramData.Id, cancellationToken);
+            if (createdUser is null)
+                throw;
+
+            return new LoginResponse<TKey>(createdUser.Id);
+        }
     }
 
     /// <inheritdoc />
