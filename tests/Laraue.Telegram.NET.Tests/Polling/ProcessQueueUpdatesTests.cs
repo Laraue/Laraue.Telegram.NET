@@ -1,5 +1,4 @@
-using System.Collections.Concurrent;
-using Laraue.Telegram.NET.Abstractions;
+﻿using Laraue.Telegram.NET.Abstractions;
 using Laraue.Telegram.NET.Core;
 using Laraue.Telegram.NET.Core.Services;
 using Microsoft.Extensions.DependencyInjection;
@@ -14,28 +13,58 @@ using Xunit;
 namespace Laraue.Telegram.NET.Tests.Polling;
 
 /// <summary>
-/// Updates of different chats are processed in parallel. A queue backed by a DbContext must not be
-/// used by them at the same time, or Npgsql throws "Connection already open" (MIN-46).
+/// Updates of different chats are processed in parallel, of one chat one by one. A queue backed by a
+/// DbContext must not be used by parallel operations, or Npgsql throws "Connection already open" (MIN-46).
 /// </summary>
 public class ProcessQueueUpdatesTests
 {
     [Fact]
     public async Task ParallelUpdates_ShouldNotShareQueueInstance()
     {
-        var store = new QueueStore();
-        foreach (var id in Enumerable.Range(1, 10))
+        var router = await ProcessAsync(maxParallel: 10, Enumerable.Range(1, 10).Select(id => (id, (long)id)));
+
+        Assert.Equal(10, router.Processed.Count);
+        Assert.True(router.MaxRunning > 1);
+    }
+
+    [Fact]
+    public async Task UpdatesOfOneChat_ShouldBeProcessedInOrder_WhenChatsRunInParallel()
+    {
+        var router = await ProcessAsync(maxParallel: 10, Enumerable.Range(1, 12).Select(id => (id, (long)(id % 3))));
+
+        Assert.Equal(12, router.Processed.Count);
+        Assert.Equal(3, router.MaxRunning);
+        Assert.False(router.HasOverlapInChat);
+
+        foreach (var chat in router.Processed.GroupBy(x => x.ChatId))
         {
-            store.Pending[id] = new Update
-            {
-                Id = id,
-                Message = new Message { Chat = new Chat { Id = id } },
-            };
+            Assert.Equal(chat.Select(x => x.Id).Order(), chat.Select(x => x.Id));
         }
+    }
+
+    [Fact]
+    public async Task ParallelUpdates_ShouldNotExceedMaxParallel()
+    {
+        var router = await ProcessAsync(maxParallel: 2, Enumerable.Range(1, 10).Select(id => (id, (long)id)));
+
+        Assert.Equal(10, router.Processed.Count);
+        Assert.Equal(2, router.MaxRunning);
+    }
+
+    private static async Task<RecordingRouter> ProcessAsync(
+        int maxParallel,
+        IEnumerable<(int Id, long ChatId)> updates)
+    {
+        var store = new InMemoryUpdatesQueue();
+        await store.AddAsync(
+            updates.Select(x => new Update { Id = x.Id, Message = new Message { Chat = new Chat { Id = x.ChatId } } }),
+            TestContext.Current.CancellationToken);
+
+        var router = new RecordingRouter();
 
         await using var provider = new ServiceCollection()
-            .AddSingleton(store)
-            .AddScoped<IUpdatesQueue, SingleUserQueue>()
-            .AddScoped<ITelegramRouter, SlowRouter>()
+            .AddScoped<IUpdatesQueue>(_ => new SingleUserQueue(store))
+            .AddSingleton<ITelegramRouter>(router)
             .AddSingleton(Mock.Of<ITelegramBotClient>())
             .AddSingleton(Options.Create(new TelegramNetOptions { Token = "test" }))
             .AddSingleton(typeof(ILogger<>), typeof(NullLogger<>))
@@ -45,82 +74,63 @@ public class ProcessQueueUpdatesTests
         await using var scope = provider.CreateAsyncScope();
         var service = scope.ServiceProvider.GetRequiredService<ITelegramUpdatesService>();
 
-        await service.ProcessQueueUpdatesAsync(10, TestContext.Current.CancellationToken);
+        await service.ProcessQueueUpdatesAsync(maxParallel, TestContext.Current.CancellationToken);
 
-        Assert.Empty(store.Pending);
-        Assert.Empty(store.Failed);
-        Assert.Equal(10, store.Processed.Count);
-    }
+        Assert.Null(await store.ClaimNextAsync(TestContext.Current.CancellationToken));
 
-    private sealed class QueueStore
-    {
-        public ConcurrentDictionary<int, Update> Pending { get; } = new();
-        public ConcurrentBag<int> Processed { get; } = [];
-        public ConcurrentBag<int> Failed { get; } = [];
+        return router;
     }
 
     /// <summary>
-    /// Behaves like a queue over a DbContext: throws when two operations overlap on one instance.
+    /// Behaves like a queue over a DbContext: one instance can't be used for two claims at once.
     /// </summary>
-    private sealed class SingleUserQueue(QueueStore store) : IUpdatesQueue
+    private sealed class SingleUserQueue(InMemoryUpdatesQueue store) : IUpdatesQueue
     {
-        private int _inFlight;
+        private int _claims;
 
         public Task AddAsync(IEnumerable<Update> updates, CancellationToken cancellationToken = default)
-            => RunAsync(() => { });
+            => store.AddAsync(updates, cancellationToken);
 
-        public Task SetProcessedAsync(Update update, CancellationToken cancellationToken = default)
-            => RunAsync(() =>
-            {
-                store.Pending.TryRemove(update.Id, out _);
-                store.Processed.Add(update.Id);
-            });
-
-        public Task SetFailedAsync(
-            Update update,
-            string error,
-            string? stackTrace,
-            CancellationToken cancellationToken = default)
-            => RunAsync(() =>
-            {
-                store.Pending.TryRemove(update.Id, out _);
-                store.Failed.Add(update.Id);
-            });
-
-        public async Task<Update[]> GetAsync(int count, CancellationToken cancellationToken = default)
+        public Task<IUpdateClaim?> ClaimNextAsync(CancellationToken cancellationToken = default)
         {
-            Update[] result = [];
-            await RunAsync(() => result = store.Pending.Values.OrderBy(u => u.Id).Take(count).ToArray());
-
-            return result;
-        }
-
-        public Task<int> GetLastUpdateIdAsync(CancellationToken cancellationToken = default)
-            => Task.FromResult(0);
-
-        private async Task RunAsync(Action action)
-        {
-            if (Interlocked.Increment(ref _inFlight) > 1)
+            if (Interlocked.Increment(ref _claims) > 1)
             {
-                Interlocked.Decrement(ref _inFlight);
                 throw new InvalidOperationException("Connection already open");
             }
 
-            try
-            {
-                await Task.Delay(20);
-                action();
-            }
-            finally
-            {
-                Interlocked.Decrement(ref _inFlight);
-            }
+            return store.ClaimNextAsync(cancellationToken);
         }
+
+        public Task<int> GetLastUpdateIdAsync(CancellationToken cancellationToken = default)
+            => store.GetLastUpdateIdAsync(cancellationToken);
     }
 
-    private sealed class SlowRouter : ITelegramRouter
+    private sealed class RecordingRouter : ITelegramRouter
     {
-        public Task RouteAsync(Update update, CancellationToken cancellationToken = default)
-            => Task.Delay(10, cancellationToken);
+        private readonly Lock _lock = new();
+        private readonly List<long> _running = [];
+
+        public List<(int Id, long ChatId)> Processed { get; } = [];
+        public int MaxRunning { get; private set; }
+        public bool HasOverlapInChat { get; private set; }
+
+        public async Task RouteAsync(Update update, CancellationToken cancellationToken = default)
+        {
+            var chatId = update.Message!.Chat.Id;
+            lock (_lock)
+            {
+                HasOverlapInChat |= _running.Contains(chatId);
+                _running.Add(chatId);
+                MaxRunning = Math.Max(MaxRunning, _running.Count);
+            }
+
+            await Task.Delay(50, cancellationToken);
+
+            lock (_lock)
+            {
+                _running.Remove(chatId);
+                Processed.Add((update.Id, chatId));
+            }
+        }
     }
 }

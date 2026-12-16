@@ -1,99 +1,94 @@
-﻿using System.Text.Json;
-using Laraue.Telegram.NET.Core.Services;
-using Laraue.Telegram.NET.UpdatesQueue.EFCore.DataAccess;
+﻿using Laraue.Telegram.NET.Core.Services;
 using Microsoft.EntityFrameworkCore;
-using Telegram.Bot;
 using Update = Telegram.Bot.Types.Update;
 
 namespace Laraue.Telegram.NET.UpdatesQueue.EFCore;
 
+/// <summary>
+/// Updates queue stored in the database. Chats are processed in parallel and the updates of one chat one by one,
+/// but only within one application instance: several instances would take the same updates.
+/// </summary>
 public class EfCoreUpdatesQueue(
-    IUpdatesQueueDbContext dbContext)
-    : IUpdatesQueue
+    IUpdatesQueueDbContext dbContext,
+    BusyChats busyChats)
+    : EfCoreUpdatesQueueBase(dbContext)
 {
-    public async Task AddAsync(IEnumerable<Update> updates, CancellationToken cancellationToken = default)
+    public override async Task<IUpdateClaim?> ClaimNextAsync(CancellationToken cancellationToken = default)
     {
-        var updatesArray = updates.ToArray();
-        if (updatesArray.Length > 0)
-        {
-            var allIds = updatesArray
-                .Select(u => u.Id)
-                .ToArray();
+        var entity = await busyChats
+            .ClaimAsync(
+                busy => DbContext.Updates
+                    .AsNoTracking()
+                    .Where(u => !((IEnumerable<long>)busy).Contains(u.ChatId))
+                    .OrderBy(u => u.Id)
+                    .FirstOrDefaultAsync(cancellationToken),
+                u => u.ChatId,
+                cancellationToken)
+            .ConfigureAwait(false);
 
-            var alreadyExistIds = await dbContext.Updates
-                .Where(u => ((IEnumerable<int>)allIds).Contains(u.Id))
-                .Select(x => x.Id)
-                .ToArrayAsync(cancellationToken);
-            
-            var entities = updatesArray
-                .ExceptBy(alreadyExistIds, u => u.Id)
-                .Select(u => new DataAccess.Update
-                {
-                    Id = u.Id,
-                    Body = JsonSerializer.Serialize(u, JsonBotAPI.Options),
-                });
-        
-            dbContext.Updates.AddRange(entities);
-            
-            await dbContext
-                .SaveChangesAsync(cancellationToken)
-                .ConfigureAwait(false);
+        if (entity is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            var update = Deserialize(entity.Body);
+
+            return new Claim(this, update, entity.ChatId);
+        }
+        catch
+        {
+            busyChats.Release(entity.ChatId);
+            throw;
         }
     }
 
-    public Task SetProcessedAsync(Update update, CancellationToken cancellationToken = default)
+    private sealed class Claim(EfCoreUpdatesQueue queue, Update update, long chatId) : IUpdateClaim
     {
-        return dbContext.Updates
-            .Where(u => u.Id == update.Id)
-            .ExecuteDeleteAsync(cancellationToken);
+        private bool _isReleased;
+
+        public Update Update => update;
+
+        public Task SetProcessedAsync(CancellationToken cancellationToken = default)
+        {
+            return queue.DeleteAsync(update, cancellationToken);
+        }
+
+        public Task SetFailedAsync(
+            string error,
+            string? stackTrace,
+            CancellationToken cancellationToken = default)
+        {
+            return queue.MoveToFailedInTransactionAsync(update, error, stackTrace, cancellationToken);
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            // A second dispose must not release the chat of a newer claim.
+            if (!_isReleased)
+            {
+                _isReleased = true;
+                queue.Release(chatId);
+            }
+
+            return ValueTask.CompletedTask;
+        }
     }
 
-    public async Task SetFailedAsync(
+    private void Release(long chatId)
+    {
+        busyChats.Release(chatId);
+    }
+
+    private async Task MoveToFailedInTransactionAsync(
         Update update,
         string error,
         string? stackTrace,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken)
     {
-        await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
-        
-        await 
-            SetProcessedAsync(update, cancellationToken)
-            .ConfigureAwait(false);
-
-        var failedUpdate = new FailedUpdate
-        {
-            Id = update.Id,
-            Body = JsonSerializer.Serialize(update, JsonBotAPI.Options),
-            Error = error,
-            StackTrace = stackTrace,
-        };
-
-        dbContext.FailedUpdates.Add(failedUpdate);
-        
-        await dbContext
-            .SaveChangesAsync(cancellationToken)
-            .ConfigureAwait(false);
-        
+        await using var transaction = await DbContext.Database.BeginTransactionAsync(cancellationToken);
+        await MoveToFailedAsync(update, error, stackTrace, cancellationToken).ConfigureAwait(false);
         await transaction.CommitAsync(cancellationToken);
-    }
-
-    public async Task<Update[]> GetAsync(int count, CancellationToken cancellationToken = default)
-    {
-        var updates = await dbContext.Updates
-            .OrderBy(u => u.Id)
-            .Take(count)
-            .ToArrayAsync(cancellationToken);
-
-        return updates
-            .Select(u => JsonSerializer.Deserialize<Update>(u.Body, JsonBotAPI.Options)!)
-            .ToArray();
-    }
-
-    public Task<int> GetLastUpdateIdAsync(CancellationToken cancellationToken = default)
-    {
-        return dbContext.Updates
-            .Select(u => u.Id)
-            .DefaultIfEmpty()
-            .MaxAsync(cancellationToken);
     }
 }

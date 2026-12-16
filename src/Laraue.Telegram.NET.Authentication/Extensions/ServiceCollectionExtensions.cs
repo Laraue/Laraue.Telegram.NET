@@ -48,7 +48,6 @@ public static class ServiceCollectionExtensions
             serviceCollection.AddTelegramMiddleware<AuthTelegramMiddleware<TKey>>();
         
             serviceCollection.AddScoped<TTelegramRequestContext>();
-            serviceCollection.AddSingleton<IUserSemaphore, UserSemaphore>();
             serviceCollection.AddSingleton<IUserIdByTelegramIdCache<TKey>, InMemoryUserIdByTelegramIdCache<TKey>>();
             serviceCollection.AddOptions<TelegramAuthenticationOptions>();
             serviceCollection.TryAddSingleton<IDateTimeProvider, DateTimeProvider>();

@@ -1,6 +1,4 @@
-﻿using Laraue.Core.Threading;
-using Laraue.Telegram.NET.Abstractions;
-using Laraue.Telegram.NET.Core.Extensions;
+﻿using Laraue.Telegram.NET.Abstractions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -29,11 +27,11 @@ public interface ITelegramUpdatesService
     /// <summary>
     /// Process all queue updates.
     /// </summary>
-    /// <param name="batchSize"></param>
+    /// <param name="maxParallel">How many chats to process at once.</param>
     /// <param name="cancellationToken"></param>
     /// <returns></returns>
     Task ProcessQueueUpdatesAsync(
-        int batchSize,
+        int maxParallel,
         CancellationToken cancellationToken = default);
 }
 
@@ -46,8 +44,6 @@ public class TelegramUpdatesService(
     IOptions<TelegramNetOptions> options)
     : ITelegramUpdatesService
 {
-    private readonly KeyedSemaphoreSlim<long> _requestByChatIdSemaphore = new (1);
-
     /// <summary>
     /// How long a getUpdates request may take beyond the long polling timeout before it is abandoned.
     /// Without it a hung connection is noticed only after HttpClient's default 100 seconds (BRD-384).
@@ -109,42 +105,46 @@ public class TelegramUpdatesService(
     }
 
     public async Task ProcessQueueUpdatesAsync(
-        int batchSize,
+        int maxParallel,
         CancellationToken cancellationToken)
+    {
+        var tasks = Enumerable
+            .Range(0, maxParallel)
+            .Select(_ => ProcessClaimsAsync(cancellationToken));
+
+        await Task.WhenAll(tasks).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Processes updates one by one while the queue has one to claim.
+    /// </summary>
+    private async Task ProcessClaimsAsync(CancellationToken cancellationToken)
     {
         while (!cancellationToken.IsCancellationRequested)
         {
-            var updates = await updatesQueue
-                .GetAsync(
-                    batchSize,
-                    cancellationToken)
+            // Claims are processed in parallel, so each one has its own scope. The queue may hold a DbContext,
+            // which must not be shared between parallel operations.
+            await using var queueScope = serviceProvider.CreateAsyncScope();
+            var queue = queueScope.ServiceProvider.GetRequiredService<IUpdatesQueue>();
+
+            await using var claim = await queue
+                .ClaimNextAsync(cancellationToken)
                 .ConfigureAwait(false);
 
-            if (updates.Length > 0)
+            if (claim is null)
             {
-                var tasks = updates
-                    .Select(update => ProcessUpdateAsync(update, cancellationToken));
-        
-                await Task.WhenAll(tasks).ConfigureAwait(false);
+                return;
             }
-            else
-            {
-                break;
-            }
+
+            await ProcessUpdateAsync(claim, cancellationToken).ConfigureAwait(false);
         }
     }
     
     private async Task ProcessUpdateAsync(
-        Update update,
+        IUpdateClaim claim,
         CancellationToken cancellationToken)
     {
-        var chatId = update.TryGetChatId();
-        chatId ??= 0;
-        
-        // Different chat messages can be processes in parallel.
-        using var requestSemaphore = await _requestByChatIdSemaphore
-            .WaitAsync(chatId.Value, cancellationToken)
-            .ConfigureAwait(false);
+        var update = claim.Update;
         
         Exception? error = null;
 
@@ -173,17 +173,12 @@ public class TelegramUpdatesService(
             }
         }
 
-        // Updates of a batch are processed in parallel, so each one marks itself in the queue through
-        // its own scope. The queue may hold a DbContext, which must not be shared between parallel
-        // operations, and the router's scope is not reused here, so changes a failed handler left
-        // in its DbContext are not saved together with the failed update.
-        await using var queueScope = serviceProvider.CreateAsyncScope();
-        var queue = queueScope.ServiceProvider.GetRequiredService<IUpdatesQueue>();
-
+        // The router's scope is not reused by the queue, so changes a failed handler left in its DbContext
+        // are not saved together with the failed update.
         if (error is null)
         {
-            await queue
-                .SetProcessedAsync(update, cancellationToken)
+            await claim
+                .SetProcessedAsync(cancellationToken)
                 .ConfigureAwait(false);
 
             logger.LogDebug("Processed update {Id}", update.Id);
@@ -191,9 +186,8 @@ public class TelegramUpdatesService(
             return;
         }
 
-        await queue
+        await claim
             .SetFailedAsync(
-                update,
                 error.Message,
                 error.StackTrace,
                 cancellationToken)

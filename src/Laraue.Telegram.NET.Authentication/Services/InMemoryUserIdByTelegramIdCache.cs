@@ -1,10 +1,11 @@
-﻿using System.Diagnostics.CodeAnalysis;
+﻿using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
 
 namespace Laraue.Telegram.NET.Authentication.Services;
 
 public class InMemoryUserIdByTelegramIdCache<TUserId> : IUserIdByTelegramIdCache<TUserId> where TUserId : IEquatable<TUserId>
 {
-    private readonly Dictionary<long, TUserId> _data = new ();
+    private readonly ConcurrentDictionary<long, TUserId> _data = new ();
 
     public Task<bool> TryGetValueAsync(long telegramId, [NotNullWhen(true)] out TUserId? userId)
     {

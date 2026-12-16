@@ -47,12 +47,13 @@ public class TelegramNetOptions
     public int? LongPoolingMaxRetryInterval { get; init; }
     
     /// <summary>
-    /// Max telegram updates to load in memory queue from the storage.
+    /// How many stored updates are processed at once. Only updates of different chats run in parallel.
+    /// Each one uses its own queue instance, and with it usually a database connection.
     /// </summary>
-    public int TelegramUpdatesInMemoryQueueMaxCount { get; init; }
+    public int TelegramUpdatesMaxParallel { get; init; } = 4;
     
     /// <summary>
-    /// The interval between loading updates from storage.
+    /// How long, in milliseconds, to wait before looking into the storage again when it has no updates to process.
     /// </summary>
     public int TelegramUpdatesPoolInterval { get; init; }
 }

@@ -3,6 +3,9 @@
 This library contains infrastructure code to write testable telegram bots for one to one conversations.
 The library use https://github.com/TelegramBots/Telegram.Bot package inside to communicate with Telegram.
 
+Updates of different chats are processed in parallel and updates of one chat in order. With the PostgreSQL
+queue a bot can [run in several instances](#running-several-instances).
+
 ## Laraue.Telegram.NET.Core
 
 [![latest version](https://img.shields.io/nuget/v/Laraue.Telegram.NET.Core)](https://www.nuget.org/packages/Laraue.Telegram.NET.Core)
@@ -16,7 +19,7 @@ public class MenuController : TelegramController
 {
     private readonly IMenuService _service;
 
-    public SettingsController(IMenuService service)
+    public MenuController(IMenuService service)
     {
         _service = service;
     }
@@ -26,6 +29,7 @@ public class MenuController : TelegramController
     {
         return _service.HandleStartAsync(requestContext.Update.Message!); // execute this code
     }
+}
 ```
 
 To process callback queries can be used attribute _TelegramCallbackRouteAttribute_,
@@ -56,7 +60,7 @@ app.Run();
   "Telegram": {
     "Token": "5118263652:AAHiPDQ8kVcbs2WZWG4Z...",
     "WebhookUrl": "/api/telegram",
-    "TelegramUpdatesInMemoryQueueMaxCount": 30,
+    "TelegramUpdatesMaxParallel": 4,
     "TelegramUpdatesPoolInterval": 200
   }
 }
@@ -68,7 +72,7 @@ on the Telegram side by calling the next url:
 https://api.telegram.org/bot5118263652:AAHiPDQ8kVcbs2WZWG4Z.../setWebhook?url=https://your.host/api/telegram
 ```
 
-B. Using long pooling
+B. Using long polling
 ```csharp
 var builder = WebApplication.CreateBuilder(args);
 
@@ -87,17 +91,18 @@ explicitly: `AddTelegramCore([typeof(MenuController).Assembly])`. The options ca
 directly instead of the configuration: `AddTelegramCore(new TelegramNetOptions { Token = "..." })`.
 
 The library takes the decision what way to use based on the property `WebhookUrl` in the app settings.
-When the setting is set, the application considers Webhook mode is used, otherwise long pooling mode
+When the setting is set, the application considers Webhook mode is used, otherwise long polling mode
 is active.
 
 **Note**: The AddInMemoryUpdatesQueue call adds to the container InMemory queue to store telegram updates.
 It is not recommended due to possible updates loss. The better way is to use 
 `AddEfCoreUpdatesQueue<MyDbContext>` from the package `Laraue.Telegram.NET.UpdatesQueue.EFCore`
-to store all updates queue in the database or implementing custom `IUpdatesQueue`.
+to store all updates queue in the database (or the PostgreSQL queue described below) or implementing
+custom `IUpdatesQueue`.
 
-#### Long pooling settings
+#### Long polling settings
 
-In long pooling mode the bot asks Telegram for new updates with `getUpdates`. Telegram holds each request
+In long polling mode the bot asks Telegram for new updates with `getUpdates`. Telegram holds each request
 open for up to `LongPoolingTimeout` seconds and answers as soon as an update arrives, so a message reaches
 the bot right away while a bot nobody writes to makes one request per timeout.
 
@@ -107,7 +112,7 @@ the bot right away while a bot nobody writes to makes one request per timeout.
     "Token": "5118263652:AAHiPDQ8kVcbs2WZWG4Z...",
     "LongPoolingBatchSize": 30,
     "LongPoolingInterval": 200,
-    "TelegramUpdatesInMemoryQueueMaxCount": 30,
+    "TelegramUpdatesMaxParallel": 4,
     "TelegramUpdatesPoolInterval": 200
   }
 }
@@ -117,7 +122,7 @@ the bot right away while a bot nobody writes to makes one request per timeout.
 |-------------------------------|----------|---------|---------------------------------------------------------------------------------------------------------------------------------------|
 | `LongPoolingBatchSize`        | yes      |         | Max updates to request at once.                                                                                                       |
 | `LongPoolingInterval`         | yes      |         | Milliseconds between requests.                                                                                                        |
-| `LongPoolingTimeout`          | no       | 30      | Seconds Telegram holds a request open waiting for updates. 0 turns long pooling into short polling.                                   |
+| `LongPoolingTimeout`          | no       | 30      | Seconds Telegram holds a request open waiting for updates. 0 turns long polling into short polling.                                   |
 | `LongPoolingMaxRetryInterval` | no       | 60000   | The longest wait in milliseconds between retries while Telegram is unreachable.                                                       |
 
 When Telegram is unreachable or answers with a server error, the bot retries after 1, 2, 4... seconds up to
@@ -125,8 +130,58 @@ When Telegram is unreachable or answers with a server error, the bot retries aft
 on the first failure and every 10th one after it, as an error once it lasts 5 minutes, and as information
 when Telegram is reachable again. Other errors, like an invalid token, are logged as errors every time.
 
-`TelegramUpdatesInMemoryQueueMaxCount` and `TelegramUpdatesPoolInterval` are required in both modes: they set
-how many stored updates are processed at once and how often, in milliseconds, the queue is checked.
+#### Processing settings
+
+Received updates are stored in the queue and processed from there, in both modes. Updates of different chats
+are processed in parallel, updates of one chat one by one in the order Telegram numbered them.
+
+| Setting                       | Required | Default | Description                                                                |
+|-------------------------------|----------|---------|----------------------------------------------------------------------------|
+| `TelegramUpdatesMaxParallel`  | no       | 4       | How many updates are processed at once.                                    |
+| `TelegramUpdatesPoolInterval` | yes      |         | Milliseconds to wait before checking the queue again when it has no work.  |
+
+The in-memory and EF Core queues know which chats are busy only within one application instance, so run
+a single instance with them.
+
+#### Running several instances
+
+Several instances of one bot can process updates together. An update is taken by one of them, and a chat is
+processed by one of them at a time. This needs:
+
+- the [PostgreSQL queue](#postgresql-queue) over a database all instances share;
+- webhook mode: Telegram allows only one `getUpdates` request at a time, and in long polling mode every instance
+  would make its own;
+- an `ITelegramUserQueryService.CreateAsync` that is safe to call concurrently (see below);
+- interceptor state in shared storage, such as `Laraue.Telegram.NET.Interceptors.EFCore`;
+- no state your handlers keep in the memory of one instance, since the next update of a chat can go to
+  another one.
+
+The time of the last profile update is kept by each instance, so `UpdateAsync` can be called once per interval
+by each of them.
+
+When Telegram delivers two updates of one chat at the same moment, they can be stored and processed out of
+order.
+
+#### PostgreSQL queue
+
+`Laraue.Telegram.NET.UpdatesQueue.EFCore.PostgreSql` is the queue for several application instances. It uses the same `IUpdatesQueueDbContext` as the EF Core queue:
+
+```csharp
+builder.Services
+    .AddTelegramCore()
+    .AddEfCorePostgreSqlUpdatesQueue<MyDbContext>();
+```
+
+A worker takes the oldest update of a chat with `FOR UPDATE SKIP LOCKED` and keeps the transaction open
+until the handler finishes, so:
+
+- each update being processed holds one database connection besides the ones the handler uses;
+- if the process dies, the lock is released and the update is processed again;
+- `idle_in_transaction_session_timeout`, if set, has to be longer than the slowest handler;
+- retrying execution strategies (`EnableRetryOnFailure`) are not supported.
+
+With authentication, `ITelegramUserQueryService.CreateAsync` has to be safe to call concurrently for one
+Telegram id and return the existing user: a user writing in two chats at once can be registered by both.
 
 ### Metrics and tracing
 
@@ -217,6 +272,7 @@ public class UserController : TelegramController
         Console.WriteLine(requestContext.UserId); // user id in our storage
         Console.WriteLine(requestContext.Update.GetUserId()); // telegram user id from the update
     }
+}
 ```
 
 To prevent writing generic type for each request, new context class can be created and added to the container.
@@ -226,7 +282,7 @@ public sealed class RequestContext : TelegramRequestContext<Guid>
 ```
 
 ```csharp
-services.AddTelegramAuthentication<Guid, TelegramUserQueryService, RequestContext>()
+services.AddTelegramAuthentication<Guid, TelegramUserQueryService, RequestContext>();
 ```
 
 Now the class ```RequestContext``` can be injected without defining request generic type in the each request.
@@ -239,6 +295,7 @@ public class UserController : TelegramController
     {
         Console.WriteLine(requestContext.UserId);
     }
+}
 ```
 
 The logic of retrieving user id field is next: from the received telegram message telegram identifier of the user that send the message takes.
@@ -272,31 +329,18 @@ hasn't registered its own.
 ### Middleware
 The package has the opportunity to extend request pipeline by adding custom middlewares. The example is the next
 ```csharp
-public class LogExceptionsMiddleware : ITelegramMiddleware
+public class LogExceptionsMiddleware(ILogger<LogExceptionsMiddleware> logger) : ITelegramMiddleware
 {
-    private readonly ITelegramMiddleware _next;
-    private readonly TelegramRequestContext _telegramRequestContext;
-
-    public LogExceptionsMiddleware(
-        ITelegramMiddleware next,
-        TelegramRequestContext telegramRequestContext)
-    {
-        _next = next;
-        _telegramRequestContext = telegramRequestContext;
-    }
-    
-    public async Task<object?> InvokeAsync(CancellationToken ct = default)
+    public async Task InvokeAsync(Func<CancellationToken, Task> next, CancellationToken ct = default)
     {
         try
         {
-            return await _next.InvokeAsync(ct);
+            await next(ct);
         }
         catch (BadTelegramRequestException ex)
         {
-            _logger.LogError(ex, "Error occured");
+            logger.LogError(ex, "Error occurred");
         }
-
-        return null;
     }
 }
 ```
@@ -316,19 +360,33 @@ and next his answer should be considered as answer to this question.
 This library allow to create such functionality. To use it should be implemented how to store Type that should be used to answer
 for question.
 ```csharp
-public class InterceptorState : BaseInterceptorState
+public class InterceptorState(IServiceProvider serviceProvider)
+    : BaseInterceptorState<Guid>(serviceProvider)
 {
-    protected override Task<string?> TryGetStringIdentifierFromStorageAsync(string userId)
+    // The identifier of the interceptor waiting for the user's answer, null when there is none.
+    public override Task<string?> GetAsync(Guid userId, CancellationToken ct = default)
     {
         throw new NotImplementedException();
     }
 
-    protected override Task SetStringIdentifierToStorageAsync(string userId, string id)
+    protected override Task<TContext?> GetInterceptorContextInternalAsync<TContext>(
+        Guid userId,
+        CancellationToken ct = default)
+        where TContext : class
     {
         throw new NotImplementedException();
     }
 
-    public override Task ResetAsync(string userId)
+    protected override Task SetInterceptorAsync<TContext>(
+        Guid userId,
+        string id,
+        TContext context,
+        CancellationToken ct = default)
+    {
+        throw new NotImplementedException();
+    }
+
+    public override Task ResetAsync(Guid userId, CancellationToken ct = default)
     {
         throw new NotImplementedException();
     }
@@ -349,23 +407,29 @@ services.AddTelegramRequestEfCoreInterceptors<Guid, MyDbContext>([typeof(UpdateA
 
 After interceptors state storage is setup, the interceptor can be implemented
 ```csharp
-public class UpdateAgeInterceptor : BaseRequestInterceptor<Guid, uint, UpdateAgeContext>
+public class UpdateAgeContext
 {
-    private readonly IUserRepository _repository;
-    
-    public UpdateAgeResponseInterceptor(IUserRepository repository)
-    {
-        _repository = repository;
-    }
-    
+    public Guid UserId { get; set; }
+}
+
+public class UpdateAgeInterceptor(
+    TelegramRequestContext<Guid> requestContext,
+    IInterceptorState<Guid> interceptorState,
+    IUserRepository repository)
+    : BaseRequestInterceptor<Guid, uint, UpdateAgeContext>(requestContext, interceptorState)
+{
+    // Stored in the state to find the interceptor when the answer comes.
+    public override string Id => "UpdateAge";
+
     protected override Task ValidateAsync(
         TelegramRequestContext<Guid> requestContext,
         InterceptResult<uint> interceptResult,
-        UpdateAgeContext interceptorContext)
+        UpdateAgeContext interceptorContext,
+        CancellationToken ct = default)
     {
-        if (uint.TryParse(update.Message!.Text, out var age))
+        if (uint.TryParse(requestContext.Update.Message!.Text, out var age))
         {
-            interceptResult.SetModel(age);
+            interceptResult.SetResult(age);
         }
         else
         {
@@ -375,39 +439,41 @@ public class UpdateAgeInterceptor : BaseRequestInterceptor<Guid, uint, UpdateAge
         return Task.CompletedTask;
     }
     
-    protected abstract Task ExecuteRouteAsync(
+    protected override async Task<ExecutionState> ExecuteRouteAsync(
         TelegramRequestContext<Guid> requestContext,
         uint model,
-        UpdateAgeContext interceptorContext)
+        UpdateAgeContext interceptorContext,
+        CancellationToken ct = default)
     {
-        return _repository.UpdateUserAgeAsync(interceptorContext.UserId, model);
+        await repository.UpdateUserAgeAsync(interceptorContext.UserId, model, ct);
+
+        return ExecutionState.FullyExecuted;
     }
 }
-
 ```
 There is a short example of interceptor using
 ```csharp
 public class TestController : TelegramController
 {
-    private readonly IInterceptorState _questionState;
+    private readonly IInterceptorState<Guid> _questionState;
     private readonly ITelegramBotClient _telegramClient;
 
-    public TestController(IInterceptorState questionState, ITelegramBotClient telegramClient)
+    public TestController(IInterceptorState<Guid> questionState, ITelegramBotClient telegramClient)
     {
-        _questionStorage = questionState;
+        _questionState = questionState;
         _telegramClient = telegramClient;
     }
 
-    [TelegramMessageRoute("/start")]
-    public async Task HandleStart(TelegramRequestContext context)
+    [TelegramMessageRoute("/age")]
+    public async Task HandleAge(TelegramRequestContext<Guid> context)
     {
-        await _client.SendTextMessageAsync(
+        await _telegramClient.SendMessage(
             context.Update.GetUserId(),
             "What is your age?");
             
-        await _questionState.SetAsync<UpdateAgeInterceptor, UpdateAgeInterceptorContext>(
+        await _questionState.SetAsync<UpdateAgeInterceptor, UpdateAgeContext>(
             context.UserId,
-            new UpdateAgeInterceptorContext
+            new UpdateAgeContext
             {
                 UserId = context.UserId
             });
@@ -439,11 +505,13 @@ public class AppTelegramTestHost(IServiceCollection serviceCollection)
     }
 }
 ```
-My own recomendation for the next step is to create the base test class that have a method to run the host.
+My own recommendation for the next step is to create the base test class that have a method to run the host.
 `XUnit` example:
 ```csharp
 public class IntegrationTest
 {
+    protected static User DefaultUser => new() { Id = 1, Username = "user" };
+
     protected static AppTelegramTestHost GetTelegramTestHost()
     {
         var builder = WebApplication.CreateBuilder();
@@ -451,31 +519,32 @@ public class IntegrationTest
         builder.Configuration.AddJsonFile("appsettings.json");
         builder.AddApplicationServices();
         
-        return new AppTelegramTestHost(appServices);
+        return new AppTelegramTestHost(builder.Services);
     }
 }
 ```
 Test infrastructure is ready. The test example:
 ```csharp
-public class StartControllerTests : IntegrationTest
+public class MenuControllerTests : IntegrationTest
 {
     [Fact]
-    public async Task Start_ShouldSendWelcome_Always()
+    public async Task Menu_ShouldShowGreeting_Always()
     {
         // Run the host from the base class
         using var telegramTestHost = GetTelegramTestHost();
     
-        // Emulate new message in chat
+        // Emulate a press of the button with the "menu" data
         await telegramTestHost.SendUpdateAsync(new Update
         {
-            Message = new Message
+            CallbackQuery = new CallbackQuery
             {
-                Text = "/start",
+                Data = "menu",
                 From = DefaultUser, // Can be determined in base class to avoid repeating
+                Message = new Message { Chat = new Chat { Id = 1, Type = ChatType.Private } },
             }
         });
         
-        // Ensure only one message was sent back to Telegram
+        // Ensure the message was edited once
         var request = telegramTestHost
             .Requests()
             .Single<EditMessageTextRequest>();

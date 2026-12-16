@@ -19,7 +19,6 @@
   
   <PropertyGroup>
     <LaraueCoreExceptionsVersion>[11.0.0, 12)</LaraueCoreExceptionsVersion>
-    <LaraueCoreThreadingVersion>[11.0.0, 12)</LaraueCoreThreadingVersion>
     <LaraueCoreDataAccessVersion>[11.0.0, 12)</LaraueCoreDataAccessVersion>
     <LaraueCoreDateTimeVersion>[11.0.0, 12)</LaraueCoreDateTimeVersion>
     <MicrosoftEntityFrameworkCoreVersion>[11.0.0, 12)</MicrosoftEntityFrameworkCoreVersion>

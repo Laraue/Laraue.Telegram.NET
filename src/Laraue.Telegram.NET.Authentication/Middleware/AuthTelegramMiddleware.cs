@@ -13,7 +13,6 @@ public class AuthTelegramMiddleware<TKey> : ITelegramMiddleware
     private readonly TelegramRequestContext<TKey> _telegramRequestContext;
     private readonly ILogger<AuthTelegramMiddleware<TKey>> _logger;
     private readonly IUserRoleProvider _userRoleProvider;
-    private readonly IUserSemaphore _userSemaphore;
     private readonly IUserIdByTelegramIdCache<TKey> _userIdByTelegramIdCache;
     private readonly IProfileSyncTracker? _profileSyncTracker;
 
@@ -22,7 +21,6 @@ public class AuthTelegramMiddleware<TKey> : ITelegramMiddleware
         TelegramRequestContext<TKey> telegramRequestContext,
         ILogger<AuthTelegramMiddleware<TKey>> logger,
         IUserRoleProvider userRoleProvider,
-        IUserSemaphore userSemaphore,
         IUserIdByTelegramIdCache<TKey> userIdByTelegramIdCache,
         IProfileSyncTracker? profileSyncTracker = null)
     {
@@ -30,7 +28,6 @@ public class AuthTelegramMiddleware<TKey> : ITelegramMiddleware
         _telegramRequestContext = telegramRequestContext;
         _logger = logger;
         _userRoleProvider = userRoleProvider;
-        _userSemaphore = userSemaphore;
         _userIdByTelegramIdCache = userIdByTelegramIdCache;
         _profileSyncTracker = profileSyncTracker;
     }
@@ -62,8 +59,6 @@ public class AuthTelegramMiddleware<TKey> : ITelegramMiddleware
 
     private async Task<TKey> GetOrCreateSystemUserIdAsync(User user, CancellationToken cancellationToken)
     {
-        using var registrationSemaphore = await _userSemaphore.WaitAsync(user.Id, cancellationToken);
-
         if (await _userIdByTelegramIdCache.TryGetValueAsync(user.Id, out var systemId))
         {
             return systemId!;

@@ -28,7 +28,38 @@ public static class UpdateExtensions
         {
             return update.Message?.Chat.Id
                 ?? update.EditedMessage?.Chat.Id
-                ?? update.CallbackQuery?.Message?.Chat.Id;
+                ?? update.CallbackQuery?.Message?.Chat.Id
+                ?? update.ChannelPost?.Chat.Id
+                ?? update.EditedChannelPost?.Chat.Id
+                ?? update.BusinessMessage?.Chat.Id
+                ?? update.EditedBusinessMessage?.Chat.Id
+                ?? update.DeletedBusinessMessages?.Chat.Id
+                ?? update.MessageReaction?.Chat.Id
+                ?? update.MessageReactionCount?.Chat.Id
+                ?? update.MyChatMember?.Chat.Id
+                ?? update.ChatMember?.Chat.Id
+                ?? update.ChatJoinRequest?.Chat.Id
+                ?? update.ChatBoost?.Chat.Id
+                ?? update.RemovedChatBoost?.Chat.Id;
+        }
+
+        /// <summary>
+        /// The key the updates queue orders by: updates with the same key are processed one by one. It is the
+        /// chat id; for an update without a chat, such as an inline query or a payment, the user id, which equals
+        /// the id of the user's private chat with the bot. 0 when there is neither.
+        /// </summary>
+        public long GetQueueChatId()
+        {
+            return update.TryGetChatId()
+                ?? update.GetUser()?.Id
+                ?? update.ChosenInlineResult?.From.Id
+                ?? update.ShippingQuery?.From.Id
+                ?? update.PreCheckoutQuery?.From.Id
+                ?? update.PurchasedPaidMedia?.From.Id
+                ?? update.PollAnswer?.User?.Id
+                ?? update.PollAnswer?.VoterChat?.Id
+                ?? update.BusinessConnection?.User.Id
+                ?? 0;
         }
         
         /// <summary>
