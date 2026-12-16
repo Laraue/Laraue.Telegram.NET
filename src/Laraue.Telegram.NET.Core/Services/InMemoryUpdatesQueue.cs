@@ -3,6 +3,15 @@ using Telegram.Bot.Types;
 
 namespace Laraue.Telegram.NET.Core.Services;
 
+/// <summary>
+/// Updates queue kept in the process memory, without a database. Meant for tests and local runs: updates not yet
+/// processed are lost when the application stops, and failed ones are dropped.
+/// <para>
+/// Chats are processed in parallel and the updates of one chat one by one. A claimed update stays in the list
+/// until it gets a result, and its chat is busy until the claim is disposed. It works within one application
+/// instance only, and has to be registered as a singleton.
+/// </para>
+/// </summary>
 public class InMemoryUpdatesQueue : IUpdatesQueue
 {
     private readonly List<Update> _updates = [];
