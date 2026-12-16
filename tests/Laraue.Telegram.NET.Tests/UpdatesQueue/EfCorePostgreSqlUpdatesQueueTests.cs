@@ -6,6 +6,7 @@ using Laraue.Telegram.NET.UpdatesQueue.EFCore.DataAccess;
 using Laraue.Telegram.NET.UpdatesQueue.EFCore.PostgreSql;
 using Laraue.Telegram.NET.UpdatesQueue.EFCore.PostgreSql.Extensions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -13,7 +14,6 @@ using Microsoft.Extensions.Options;
 using Moq;
 using Telegram.Bot;
 using Telegram.Bot.Types;
-using Testcontainers.PostgreSql;
 using Xunit;
 using QueuedUpdate = Laraue.Telegram.NET.UpdatesQueue.EFCore.DataAccess.Update;
 using Update = Telegram.Bot.Types.Update;
@@ -21,29 +21,21 @@ using Update = Telegram.Bot.Types.Update;
 namespace Laraue.Telegram.NET.Tests.UpdatesQueue;
 
 /// <summary>
-/// One PostgreSQL container for the tests of the class. Requires Docker.
+/// Runs against the PostgreSQL server from appsettings.json.
 /// </summary>
-public sealed class PostgreSqlFixture : IAsyncLifetime
-{
-    private readonly PostgreSqlContainer _container = new PostgreSqlBuilder("postgres:18-alpine").WithDatabase("queue_tests").Build();
-
-    public string ConnectionString => _container.GetConnectionString();
-
-    public async ValueTask InitializeAsync() => await _container.StartAsync();
-
-    public ValueTask DisposeAsync() => _container.DisposeAsync();
-}
-
 public class EfCorePostgreSqlUpdatesQueueTests
-    : UpdatesQueueContractTests, IClassFixture<PostgreSqlFixture>, IDisposable
+    : UpdatesQueueContractTests, IDisposable
 {
-    private readonly PostgreSqlFixture _fixture;
+    private static readonly string ConnectionString = new ConfigurationBuilder()
+        .SetBasePath(AppContext.BaseDirectory)
+        .AddJsonFile("appsettings.json")
+        .Build()
+        .GetConnectionString("Postgre")!;
+
     private readonly List<PostgreSqlDbContext> _contexts = [];
 
-    public EfCorePostgreSqlUpdatesQueueTests(PostgreSqlFixture fixture)
+    public EfCorePostgreSqlUpdatesQueueTests()
     {
-        _fixture = fixture;
-
         var context = GetDbContext();
         context.Database.EnsureDeleted();
         context.Database.EnsureCreated();
@@ -100,7 +92,7 @@ public class EfCorePostgreSqlUpdatesQueueTests
         return new ServiceCollection()
             .AddEfCorePostgreSqlUpdatesQueue<PostgreSqlDbContext>()
             .AddSingleton(new DbContextOptionsBuilder<PostgreSqlDbContext>()
-                .UseNpgsql(_fixture.ConnectionString)
+                .UseNpgsql(ConnectionString)
                 .Options)
             .AddSingleton(router)
             .AddSingleton(Mock.Of<ITelegramBotClient>())
@@ -122,7 +114,7 @@ public class EfCorePostgreSqlUpdatesQueueTests
     private PostgreSqlDbContext GetDbContext()
     {
         var context = new PostgreSqlDbContext(new DbContextOptionsBuilder<PostgreSqlDbContext>()
-            .UseNpgsql(_fixture.ConnectionString)
+            .UseNpgsql(ConnectionString)
             .Options);
 
         lock (_contexts)

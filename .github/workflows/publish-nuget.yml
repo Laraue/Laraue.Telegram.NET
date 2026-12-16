@@ -16,6 +16,15 @@ jobs:
     permissions:
       id-token: write   # required so the job can request a GitHub OIDC token for NuGet trusted publishing
       contents: read
+    services:
+      postgres:
+        image: postgres
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_USER: postgres
+        ports:
+          - "5432:5432"
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@master
