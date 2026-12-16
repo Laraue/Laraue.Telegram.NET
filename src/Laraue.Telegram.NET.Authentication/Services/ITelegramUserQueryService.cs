@@ -20,10 +20,11 @@ public interface ITelegramUserQueryService<TUserKey>
     /// What (if anything) to store from the Telegram profile is up to the implementation.
     /// </summary>
     /// <remarks>
-    /// Has to be safe to call concurrently for one Telegram id: a user writing in two chats at once, or to two
-    /// application instances, is registered by both. When the user exists already, return their identifier
-    /// instead of failing or creating a second one, e.g. with a unique index on the Telegram id and
-    /// <c>INSERT ... ON CONFLICT DO NOTHING</c>.
+    /// It can be called concurrently for one Telegram id: a user writing in two chats at once, or to two
+    /// application instances, is registered by both. It must not create a second user then, e.g. thanks to a
+    /// unique index on the Telegram id. It is fine to fail: when the user can be found after the failure, the
+    /// library uses them. A failed call must leave nothing pending to be saved later, such as an entity still
+    /// tracked by an EF Core <c>DbContext</c>.
     /// </remarks>
     /// <returns>Identifier of the created user.</returns>
     Task<TUserKey> CreateAsync(
