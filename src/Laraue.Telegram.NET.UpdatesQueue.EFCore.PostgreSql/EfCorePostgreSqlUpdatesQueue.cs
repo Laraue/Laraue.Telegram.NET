@@ -1,4 +1,5 @@
 ﻿using System.Data;
+using System.Runtime.CompilerServices;
 using Laraue.Telegram.NET.Core.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
@@ -16,6 +17,9 @@ namespace Laraue.Telegram.NET.UpdatesQueue.EFCore.PostgreSql;
 public class EfCorePostgreSqlUpdatesQueue(IUpdatesQueueDbContext dbContext)
     : EfCoreUpdatesQueueBase(dbContext)
 {
+    // Queues are created per claim, the SQL depends only on the application's model.
+    private static readonly ConditionalWeakTable<IModel, string> ClaimSqlByModel = new();
+
     public override async Task<IUpdateClaim?> ClaimNextAsync(CancellationToken cancellationToken = default)
     {
         // Read committed: a row deleted by another claim after the query has started is skipped, not taken.
@@ -48,16 +52,23 @@ public class EfCorePostgreSqlUpdatesQueue(IUpdatesQueueDbContext dbContext)
         return null;
     }
 
+    private string GetClaimSql()
+    {
+        var entityType = DbContext.Updates.EntityType;
+
+        return ClaimSqlByModel.GetValue(
+            entityType.Model,
+            _ => BuildClaimSql(entityType, DbContext.Database.GetService<ISqlGenerationHelper>()));
+    }
+
     /// <summary>
     /// Locks the oldest update among the first ones of each chat. While it is locked, the next updates of its
     /// chat are not first, so the other claims skip the whole chat.
     /// </summary>
-    private string GetClaimSql()
+    private static string BuildClaimSql(IEntityType entityType, ISqlGenerationHelper sql)
     {
         // The application names the table and the columns, take them from its model.
-        var entityType = DbContext.Updates.EntityType;
         var table = StoreObjectIdentifier.Create(entityType, StoreObjectType.Table)!.Value;
-        var sql = DbContext.Database.GetService<ISqlGenerationHelper>();
 
         var tableName = sql.DelimitIdentifier(table.Name, table.Schema);
         var id = Column(nameof(QueuedUpdate.Id));
