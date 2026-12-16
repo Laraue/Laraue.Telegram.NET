@@ -1,4 +1,5 @@
-﻿using System.Reflection;
+﻿using System.Collections.Concurrent;
+using System.Reflection;
 using System.Text.Json;
 using Laraue.Telegram.NET.Abstractions.Request;
 
@@ -23,8 +24,7 @@ public class RequestParameters
     /// <summary>
     /// Cache for properties taken by reflection.
     /// </summary>
-    private static readonly IDictionary<Type, IDictionary<string, PropertyCache>> PropertiesCache
-        = new Dictionary<Type, IDictionary<string, PropertyCache>>();
+    private static readonly ConcurrentDictionary<Type, IDictionary<string, PropertyCache>> PropertiesCache = new();
 
     /// <summary>
     /// Initializes a new instance of <see cref="RequestParameters"/> with predefined values.
@@ -78,9 +78,10 @@ public class RequestParameters
         using var s = new MemoryStream();
         var w = new Utf8JsonWriter(s);
 
-        if (!PropertiesCache.TryGetValue(modelType, out var properties))
-        {
-            properties = modelType
+        // Updates are processed in parallel, so the cache is written by several threads.
+        var properties = PropertiesCache.GetOrAdd(
+            modelType,
+            type => type
                 .GetProperties(BindingFlags.Public | BindingFlags.GetProperty | BindingFlags.Instance)
                 .Select(x => new
                 {
@@ -96,10 +97,7 @@ public class RequestParameters
                         PropertyName = x.QueryAttribute?.PropertyName,
                         PropertyType = x.PropertyType,
                     },
-                    StringComparer.OrdinalIgnoreCase);
-
-            PropertiesCache[modelType] = properties;
-        }
+                    StringComparer.OrdinalIgnoreCase));
         
         w.WriteStartObject();
         foreach (var property in properties)
