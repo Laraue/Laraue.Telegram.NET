@@ -26,16 +26,21 @@ public class TelegramRouterTelemetryTests
         var host = new HostBuilder()
             .ConfigureWebHost(webHostBuilder => webHostBuilder
                 .UseTestServer()
-                .ConfigureServices(services => services
-                    .AddTelegramCore(
-                        new TelegramNetOptions
-                        {
-                            Token = "5118223111:ARErD6_712sIDp_OV-UwDDRwemB1IwWW1sE",
-                            TelegramUpdatesPoolInterval = 10,
-                            TelegramUpdatesInMemoryQueueMaxCount = 10,
-                        },
-                        [Assembly.GetExecutingAssembly()])
-                    .AddInMemoryUpdatesQueue())
+                .ConfigureServices(services =>
+                {
+                    services
+                        .AddTelegramCore(
+                            new TelegramNetOptions
+                            {
+                                Token = "5118223111:ARErD6_712sIDp_OV-UwDDRwemB1IwWW1sE",
+                                TelegramUpdatesPoolInterval = 10,
+                            },
+                            [Assembly.GetExecutingAssembly()])
+                        .AddInMemoryUpdatesQueue();
+
+                    // The test processes the queue itself, the worker must not take the update first.
+                    services.Remove(services.Single(d => d.ImplementationType == typeof(TelegramQueueBackgroundService)));
+                })
                 .Configure(b => b.MapTelegramRequests("/test")))
             .Build();
 
@@ -55,7 +60,7 @@ public class TelegramRouterTelemetryTests
                 "text/json"));
 
         var updatesService = _testServer.Services.GetRequiredService<ITelegramUpdatesService>();
-        await updatesService.ProcessQueueUpdatesAsync(batchSize: int.MaxValue);
+        await updatesService.ProcessQueueUpdatesAsync(maxParallel: 1);
     }
 
     [Fact]

@@ -1,10 +1,12 @@
-﻿using Telegram.Bot.Types;
+﻿using Laraue.Telegram.NET.Core.Extensions;
+using Telegram.Bot.Types;
 
 namespace Laraue.Telegram.NET.Core.Services;
 
 public class InMemoryUpdatesQueue : IUpdatesQueue
 {
     private readonly List<Update> _updates = [];
+    private readonly HashSet<long> _busyChats = [];
     private readonly Lock _lock = new();
     
     public Task AddAsync(IEnumerable<Update> updates, CancellationToken cancellationToken)
@@ -17,30 +19,22 @@ public class InMemoryUpdatesQueue : IUpdatesQueue
         return Task.CompletedTask;
     }
 
-    public Task SetProcessedAsync(Update update, CancellationToken cancellationToken)
+    public Task<IUpdateClaim?> ClaimNextAsync(CancellationToken cancellationToken = default)
     {
         lock (_lock)
         {
-            _updates.Remove(update);
-        }
-        
-        return Task.CompletedTask;
-    }
+            var update = _updates
+                .Where(u => !_busyChats.Contains(u.GetQueueChatId()))
+                .MinBy(u => u.Id);
 
-    public Task SetFailedAsync(
-        Update update,
-        string error,
-        string? stackTrace,
-        CancellationToken cancellationToken = default)
-    {
-        return SetProcessedAsync(update, cancellationToken);
-    }
+            if (update is null)
+            {
+                return Task.FromResult<IUpdateClaim?>(null);
+            }
 
-    public Task<Update[]> GetAsync(int count, CancellationToken cancellationToken)
-    {
-        lock (_lock)
-        {
-            return Task.FromResult(_updates.Take(count).ToArray());
+            _busyChats.Add(update.GetQueueChatId());
+
+            return Task.FromResult<IUpdateClaim?>(new Claim(this, update));
         }
     }
 
@@ -49,6 +43,56 @@ public class InMemoryUpdatesQueue : IUpdatesQueue
         lock (_lock)
         {
             return Task.FromResult(_updates.Select(u => u.Id).DefaultIfEmpty().Max());
+        }
+    }
+
+    private void Remove(Update update)
+    {
+        lock (_lock)
+        {
+            _updates.Remove(update);
+        }
+    }
+
+    private void Release(long chatId)
+    {
+        lock (_lock)
+        {
+            _busyChats.Remove(chatId);
+        }
+    }
+
+    private sealed class Claim(InMemoryUpdatesQueue queue, Update update) : IUpdateClaim
+    {
+        private bool _isReleased;
+
+        public Update Update => update;
+
+        public Task SetProcessedAsync(CancellationToken cancellationToken = default)
+        {
+            queue.Remove(update);
+
+            return Task.CompletedTask;
+        }
+
+        public Task SetFailedAsync(
+            string error,
+            string? stackTrace,
+            CancellationToken cancellationToken = default)
+        {
+            return SetProcessedAsync(cancellationToken);
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            // A second dispose must not release the chat of a newer claim.
+            if (!_isReleased)
+            {
+                _isReleased = true;
+                queue.Release(update.GetQueueChatId());
+            }
+
+            return ValueTask.CompletedTask;
         }
     }
 }

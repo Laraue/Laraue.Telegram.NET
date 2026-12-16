@@ -56,7 +56,7 @@ app.Run();
   "Telegram": {
     "Token": "5118263652:AAHiPDQ8kVcbs2WZWG4Z...",
     "WebhookUrl": "/api/telegram",
-    "TelegramUpdatesInMemoryQueueMaxCount": 30,
+    "TelegramUpdatesMaxParallel": 4,
     "TelegramUpdatesPoolInterval": 200
   }
 }
@@ -93,7 +93,8 @@ is active.
 **Note**: The AddInMemoryUpdatesQueue call adds to the container InMemory queue to store telegram updates.
 It is not recommended due to possible updates loss. The better way is to use 
 `AddEfCoreUpdatesQueue<MyDbContext>` from the package `Laraue.Telegram.NET.UpdatesQueue.EFCore`
-to store all updates queue in the database or implementing custom `IUpdatesQueue`.
+to store all updates queue in the database (or the PostgreSQL queue described below) or implementing
+custom `IUpdatesQueue`.
 
 #### Long pooling settings
 
@@ -107,7 +108,7 @@ the bot right away while a bot nobody writes to makes one request per timeout.
     "Token": "5118263652:AAHiPDQ8kVcbs2WZWG4Z...",
     "LongPoolingBatchSize": 30,
     "LongPoolingInterval": 200,
-    "TelegramUpdatesInMemoryQueueMaxCount": 30,
+    "TelegramUpdatesMaxParallel": 4,
     "TelegramUpdatesPoolInterval": 200
   }
 }
@@ -125,8 +126,43 @@ When Telegram is unreachable or answers with a server error, the bot retries aft
 on the first failure and every 10th one after it, as an error once it lasts 5 minutes, and as information
 when Telegram is reachable again. Other errors, like an invalid token, are logged as errors every time.
 
-`TelegramUpdatesInMemoryQueueMaxCount` and `TelegramUpdatesPoolInterval` are required in both modes: they set
-how many stored updates are processed at once and how often, in milliseconds, the queue is checked.
+#### Processing settings
+
+Received updates are stored in the queue and processed from there, in both modes. Updates of different chats
+are processed in parallel, updates of one chat one by one in the order Telegram numbered them.
+
+| Setting                       | Required | Default | Description                                                                |
+|-------------------------------|----------|---------|----------------------------------------------------------------------------|
+| `TelegramUpdatesMaxParallel`  | no       | 4       | How many updates are processed at once.                                    |
+| `TelegramUpdatesPoolInterval` | yes      |         | Milliseconds to wait before checking the queue again when it has no work.  |
+
+The in-memory and EF Core queues know which chats are busy only within one application instance, so run
+a single instance with them.
+
+#### PostgreSQL queue
+
+`Laraue.Telegram.NET.UpdatesQueue.EFCore.PostgreSql` is a queue several application instances can process
+together. It uses the same `IUpdatesQueueDbContext` as the EF Core queue:
+
+```csharp
+builder.Services
+    .AddTelegramCore()
+    .AddEfCorePostgreSqlUpdatesQueue<MyDbContext>();
+```
+
+A worker takes the oldest update of a chat with `FOR UPDATE SKIP LOCKED` and keeps the transaction open
+until the handler finishes, so:
+
+- each update being processed holds one database connection besides the ones the handler uses;
+- if the process dies, the lock is released and the update is processed again;
+- `idle_in_transaction_session_timeout`, if set, has to be longer than the slowest handler;
+- retrying execution strategies (`EnableRetryOnFailure`) are not supported.
+
+With long polling Telegram lets only one instance request updates. In webhook mode, when Telegram delivers two
+updates of one chat at the same moment, they can be stored and processed out of order.
+
+With authentication, `ITelegramUserQueryService.CreateAsync` has to be safe to call concurrently for one
+Telegram id and return the existing user: a user writing in two chats at once can be registered by both.
 
 ### Metrics and tracing
 

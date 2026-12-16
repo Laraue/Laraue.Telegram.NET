@@ -23,13 +23,13 @@ public class TelegramQueueBackgroundService : BackgroundService
     
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        var batchSize = _options.Value.TelegramUpdatesInMemoryQueueMaxCount;
+        var maxParallel = _options.Value.TelegramUpdatesMaxParallel;
         var waitInterval = _options.Value.TelegramUpdatesPoolInterval;
 
-        if (batchSize <= 0)
+        if (maxParallel <= 0)
         {
             throw new InvalidOperationException(
-                $"{nameof(TelegramNetOptions.TelegramUpdatesInMemoryQueueMaxCount)} setup is required");
+                $"{nameof(TelegramNetOptions.TelegramUpdatesMaxParallel)} has to be positive");
         }
         
         if (waitInterval <= 0)
@@ -38,6 +38,19 @@ public class TelegramQueueBackgroundService : BackgroundService
                 $"{nameof(TelegramNetOptions.TelegramUpdatesPoolInterval)} setup is required");
         }
 
+        // The loops are independent, so a slow update holds up only its own loop and chat.
+        var loops = Enumerable
+            .Range(0, maxParallel)
+            .Select(_ => ProcessQueueAsync(waitInterval, stoppingToken));
+
+        await Task.WhenAll(loops).ConfigureAwait(false);
+    }
+
+    private async Task ProcessQueueAsync(int waitInterval, CancellationToken stoppingToken)
+    {
+        // Otherwise a handler that never yields would keep the next loops from starting.
+        await Task.Yield();
+
         while (!stoppingToken.IsCancellationRequested)
         {
             try
@@ -45,7 +58,7 @@ public class TelegramQueueBackgroundService : BackgroundService
                 await using var scope = _serviceProvider.CreateAsyncScope();
                 var updatesService = scope.ServiceProvider.GetRequiredService<ITelegramUpdatesService>();
 
-                await updatesService.ProcessQueueUpdatesAsync(batchSize, stoppingToken);
+                await updatesService.ProcessQueueUpdatesAsync(1, stoppingToken);
             }
             catch (Exception e) when (!stoppingToken.IsCancellationRequested)
             {

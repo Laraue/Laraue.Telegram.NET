@@ -19,6 +19,12 @@ public interface ITelegramUserQueryService<TUserKey>
     /// Creates a new system user for the Telegram account described by <paramref name="telegramData"/>.
     /// What (if anything) to store from the Telegram profile is up to the implementation.
     /// </summary>
+    /// <remarks>
+    /// Has to be safe to call concurrently for one Telegram id: a user writing in two chats at once, or to two
+    /// application instances, is registered by both. When the user exists already, return their identifier
+    /// instead of failing or creating a second one, e.g. with a unique index on the Telegram id and
+    /// <c>INSERT ... ON CONFLICT DO NOTHING</c>.
+    /// </remarks>
     /// <returns>Identifier of the created user.</returns>
     Task<TUserKey> CreateAsync(
         TelegramData telegramData,

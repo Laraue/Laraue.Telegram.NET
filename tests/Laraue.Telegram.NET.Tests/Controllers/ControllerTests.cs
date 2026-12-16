@@ -49,7 +49,6 @@ public class ControllerTests
                             {
                                 Token = "5118223111:ARErD6_712sIDp_OV-UwDDRwemB1IwWW1sE",
                                 TelegramUpdatesPoolInterval = 10,
-                                TelegramUpdatesInMemoryQueueMaxCount = 10,
                             },
                             [Assembly.GetExecutingAssembly()])
                         .AddInMemoryUpdatesQueue()
@@ -66,7 +65,6 @@ public class ControllerTests
                             [Assembly.GetExecutingAssembly()],
                             ServiceLifetime.Singleton)
                         .AddTelegramMiddleware<AuthTelegramMiddleware<string>>()
-                        .AddSingleton<IUserSemaphore, UserSemaphore>()
                         .AddSingleton<IUserIdByTelegramIdCache<string>, InMemoryUserIdByTelegramIdCache<string>>()
                         .AddScoped<IUserService<string>, MockedUserService>()
                         .AddScoped<IUserRoleProvider>(_ => new StaticUserRoleProvider(
@@ -100,7 +98,7 @@ public class ControllerTests
                     "text/json"));
 
         var updatesService = _testServer.Services.GetRequiredService<ITelegramUpdatesService>();
-        await updatesService.ProcessQueueUpdatesAsync(batchSize: int.MaxValue);
+        await updatesService.ProcessQueueUpdatesAsync(maxParallel: 1);
 
         resp.EnsureSuccessStatusCode();
 

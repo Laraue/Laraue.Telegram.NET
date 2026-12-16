@@ -15,6 +15,7 @@ public static class ServiceCollectionExtensions
             where TDbContext : class, IUpdatesQueueDbContext
         {
             return serviceCollection
+                .AddSingleton<BusyChats>()
                 .AddScoped<IUpdatesQueueDbContext, TDbContext>()
                 .AddScoped<IUpdatesQueue, EfCoreUpdatesQueue>();
         }

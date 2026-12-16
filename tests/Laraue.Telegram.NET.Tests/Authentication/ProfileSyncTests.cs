@@ -109,7 +109,6 @@ public class ProfileSyncTests
             _context,
             NullLogger<AuthTelegramMiddleware<int>>.Instance,
             roleProvider.Object,
-            new UserSemaphore(),
             cache,
             tracker);
     }
